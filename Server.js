@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { findBusinessKnowledge } = require('./business-knowledge');
+const { buildKnowledgeContext } = require('./knowledge-format');
 
 const PORT = process.env.PORT || 5000;
 const mimeTypes = {
@@ -29,9 +30,6 @@ function isTrustedSourceUrl(value) {
         return url.protocol === 'https:' && TRUSTED_SOURCE_HOSTS.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
     } catch { return false; }
 }
-function escapeHtml(value) {
-    return String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-}
 function stripHtml(value) {
     return String(value || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -43,8 +41,8 @@ function relevantText(query, text) {
 }
 
 // DuckDuckGo Instant Answer is treated only as a discovery mechanism. A source is
-// attached only if the result is from an allow-listed publisher and its original
-// HTTPS page can be fetched successfully. No search result means no citation.
+// attached only if it is from an allow-listed publisher and its original HTTPS page
+// responds successfully. No search result means no citation.
 async function discoverVerifiedSource(query) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
@@ -76,7 +74,6 @@ async function discoverVerifiedSource(query) {
 }
 
 function sourcesInAnswer(answer, sources) {
-    // The model must explicitly cite a retrieved source marker in the answer.
     return sources.filter((_, index) => new RegExp(`\\[Source ${index + 1}\\]`, 'i').test(answer));
 }
 
@@ -107,11 +104,9 @@ const server = http.createServer(async (req, res) => {
                 const researchContext = sources.length
                     ? `\n\nLIVE SOURCE RETRIEVAL (only use if it directly supports your answer):\n[Source 1] ${sources[0].title} — ${sources[0].publisher}\nURL: ${sources[0].url}\nRetrieved extract: ${sources[0].description}\nCite the source inline using exactly [Source 1] only beside a claim directly supported by this extract. Do not add any other citation or imply broader support.`
                     : '\n\nNo verified external source was retrieved for this question. Do not invent, guess, or claim to have consulted a source, URL, statistic, or quotation. If current or jurisdiction-specific facts are needed, say that they need checking against an official source.';
-                const knowledgeContext = knowledge
-                    ? `\n\nINTERNAL BUSINESS LEARNING NOTE (${knowledge.category}: ${knowledge.topic}; not an external citation): ${knowledge.definition} Practical application: ${knowledge.application}`
-                    : '';
+                const knowledgeContext = buildKnowledgeContext(knowledge);
                 messages = [
-                    { role: 'system', content: `You are Usemee, a practical business advisor for founders and small businesses. Answer all parts of the user's question, including follow-ups using the supplied conversation history. Use clear headings, short paragraphs, numbered steps, bullets, and formulas where helpful. Explain what calculations mean, show assumptions, and never fabricate missing inputs. For calculations, show the formula, substituted values, result, units, and interpretation; ask for missing values rather than inventing them. Compare options with relevant trade-offs and give practical recommendations with reasoning. Use the internal learning note as background, not as a source citation. Do not invent statistics, quotations, laws, or guarantees. Legal, tax, and investment rules vary by location; ask or caveat the jurisdiction and recommend a qualified professional when appropriate. For sources, cite only the retrieved extract using its exact [Source N] marker and only for a claim it directly supports. Do not invent references. When none was retrieved, do not provide citations and tell the user if source verification is important.${knowledgeContext}${researchContext}` },
+                    { role: 'system', content: `You are Usemee, a practical business advisor for founders and small businesses. Answer all parts of the user's question, including follow-ups using the supplied conversation history. When relevant internal business knowledge is supplied, format the answer consistently: start with a short **Answer**; add **How it works** or **Key points**; add **Formula** for a calculation topic and show variable meanings; then add **Practical application**. Include a compact Markdown table when the user asks for a comparison or when comparing two or more options materially improves the answer. Give a worked example only with inputs supplied by the user or label all invented inputs explicitly as hypothetical; never present hypothetical values as real business data. Explain what calculated results mean and state assumptions, units, and time period. Break multi-part questions into numbered sections. Give practical recommendations with reasoning and identify missing information instead of making assumptions. The internal note and formulas are learning aids, not external sources. Do not invent statistics, quotations, laws, or guarantees. Legal, tax, and investment rules vary by location; ask or caveat the jurisdiction and recommend a qualified professional when appropriate. Cite only the retrieved extract using its exact [Source N] marker and only for a claim it directly supports. Do not invent references. When none was retrieved, do not provide citations and tell the user if source verification is important.${knowledgeContext}${researchContext}` },
                     ...history,
                     { role: 'user', content: message }
                 ];
@@ -185,11 +180,15 @@ const server = http.createServer(async (req, res) => {
     if (urlPath.endsWith('/')) urlPath += 'index.html';
     const filePath = path.join(__dirname, urlPath);
     const contentType = mimeTypes[path.extname(filePath).toLowerCase()] || 'text/plain';
-    fs.readFile(filePath, (err, content) => {
+    fs.readFile(filePath, (err, fileContent) => {
         if (err) {
             if (err.code === 'ENOENT') { res.writeHead(404, { 'Content-Type': 'text/html' }); res.end('<h1>404 Not Found</h1>'); }
             else { res.writeHead(500); res.end('Server Error'); }
         } else {
+            // Subtly tighten the desktop/tablet frame without shrinking mobile into a card.
+            const content = path.resolve(filePath) === path.resolve(__dirname, 'index.html')
+                ? Buffer.from(fileContent.toString('utf8').replace('</head>', `<style id="usemee-compact-layout">\n.chat-container{max-width:430px;height:min(640px,calc(100dvh - 64px))}\n@media(max-width:768px){.chat-container{max-width:100%;height:100dvh}}\n@media(max-height:700px) and (min-width:769px){.chat-container{height:calc(100dvh - 32px)}}\n</style></head>`))
+                : fileContent;
             res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
             res.end(content);
         }
