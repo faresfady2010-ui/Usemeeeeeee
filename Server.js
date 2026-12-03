@@ -1,50 +1,97 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { findBusinessKnowledge } = require('./business-knowledge');
 
 const PORT = process.env.PORT || 5000;
-
 const mimeTypes = {
-    '.html': 'text/html; charset=utf-8',
-    '.css': 'text/css',
-    '.js': 'application/javascript',
-    '.json': 'application/json',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.ico': 'image/x-icon',
-    '.svg': 'image/svg+xml',
-    '.woff': 'font/woff',
-    '.woff2': 'font/woff2',
-    '.ttf': 'font/ttf'
+    '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'application/javascript',
+    '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf'
 };
 
 function readBody(req) {
     return new Promise((resolve, reject) => {
         const chunks = [];
-        req.on('data', c => chunks.push(c));
+        req.on('data', chunk => chunks.push(chunk));
         req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
         req.on('error', reject);
     });
+}
+
+const TRUSTED_SOURCE_HOSTS = [
+    'worldbank.org', 'oecd.org', 'imf.org', 'sba.gov', 'hbs.edu', 'investopedia.com',
+    'bls.gov', 'bea.gov', 'census.gov', 'ons.gov.uk', 'ec.europa.eu', 'federalreserve.gov'
+];
+function isTrustedSourceUrl(value) {
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && TRUSTED_SOURCE_HOSTS.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
+    } catch { return false; }
+}
+function escapeHtml(value) {
+    return String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+}
+function stripHtml(value) {
+    return String(value || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function relevantText(query, text) {
+    const words = String(query || '').toLowerCase().match(/[a-z]{4,}/g) || [];
+    const content = String(text || '').toLowerCase();
+    const meaningful = [...new Set(words)].filter(word => !['what', 'when', 'where', 'which', 'should', 'would', 'could', 'about', 'business', 'explain', 'calculate', 'compare'].includes(word));
+    return meaningful.length > 0 && meaningful.some(word => content.includes(word));
+}
+
+// DuckDuckGo Instant Answer is treated only as a discovery mechanism. A source is
+// attached only if the result is from an allow-listed publisher and its original
+// HTTPS page can be fetched successfully. No search result means no citation.
+async function discoverVerifiedSource(query) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+        const searchUrl = new URL('https://api.duckduckgo.com/');
+        searchUrl.searchParams.set('q', query.slice(0, 180));
+        searchUrl.searchParams.set('format', 'json');
+        searchUrl.searchParams.set('no_html', '1');
+        searchUrl.searchParams.set('no_redirect', '1');
+        const searchResponse = await fetch(searchUrl, { signal: controller.signal, headers: { 'User-Agent': 'UsemeeBusinessAssistant/1.0' } });
+        if (!searchResponse.ok) return null;
+        const result = await searchResponse.json();
+        const candidateUrl = result.AbstractURL;
+        const extract = stripHtml(result.AbstractText);
+        const heading = stripHtml(result.Heading);
+        if (!candidateUrl || !extract || !isTrustedSourceUrl(candidateUrl) || !relevantText(query, `${heading} ${extract}`)) return null;
+        const pageResponse = await fetch(candidateUrl, { signal: controller.signal, redirect: 'follow', headers: { 'User-Agent': 'UsemeeBusinessAssistant/1.0' } });
+        if (!pageResponse.ok || !isTrustedSourceUrl(pageResponse.url)) return null;
+        const html = await pageResponse.text();
+        const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        const title = stripHtml(titleMatch?.[1]) || heading;
+        if (!title || !relevantText(query, `${title} ${extract}`)) return null;
+        return [{ title, publisher: new URL(pageResponse.url).hostname.replace(/^www\./, ''), url: pageResponse.url, description: extract, verified: true }];
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function sourcesInAnswer(answer, sources) {
+    // The model must explicitly cite a retrieved source marker in the answer.
+    return sources.filter((_, index) => new RegExp(`\\[Source ${index + 1}\\]`, 'i').test(answer));
 }
 
 const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', process.env.CORS_ORIGIN || '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-    if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
-        return;
-    }
+    if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
     if (req.method === 'POST' && (req.url === '/api/chat' || req.url === '/api/translate')) {
         try {
             const incoming = JSON.parse(await readBody(req));
             let messages;
-            let maxTokens = 1200;
-
+            let maxTokens = 1600;
+            let sources = [];
             if (req.url === '/api/chat') {
                 const message = typeof incoming.message === 'string' ? incoming.message.trim() : '';
                 if (!message || message.length > 4000) {
@@ -52,16 +99,19 @@ const server = http.createServer(async (req, res) => {
                     res.end(JSON.stringify({ error: 'Provide a message no longer than 4000 characters.' }));
                     return;
                 }
-
                 const history = Array.isArray(incoming.history) ? incoming.history
                     .filter(item => ['user', 'assistant'].includes(item.role) && typeof item.content === 'string')
-                    .slice(-10)
-                    .map(item => ({ role: item.role, content: item.content.slice(0, 4000) })) : [];
+                    .slice(-10).map(item => ({ role: item.role, content: item.content.slice(0, 4000) })) : [];
+                const knowledge = findBusinessKnowledge(message);
+                sources = await discoverVerifiedSource(message) || [];
+                const researchContext = sources.length
+                    ? `\n\nLIVE SOURCE RETRIEVAL (only use if it directly supports your answer):\n[Source 1] ${sources[0].title} — ${sources[0].publisher}\nURL: ${sources[0].url}\nRetrieved extract: ${sources[0].description}\nCite the source inline using exactly [Source 1] only beside a claim directly supported by this extract. Do not add any other citation or imply broader support.`
+                    : '\n\nNo verified external source was retrieved for this question. Do not invent, guess, or claim to have consulted a source, URL, statistic, or quotation. If current or jurisdiction-specific facts are needed, say that they need checking against an official source.';
+                const knowledgeContext = knowledge
+                    ? `\n\nINTERNAL BUSINESS LEARNING NOTE (${knowledge.category}: ${knowledge.topic}; not an external citation): ${knowledge.definition} Practical application: ${knowledge.application}`
+                    : '';
                 messages = [
-                    {
-                        role: 'system',
-                        content: 'You are Usemee, a practical business advisor for founders and small businesses. Answer the question directly, explain unfamiliar terms, and give actionable steps or a short example when useful. Support questions across business sectors (such as technology, retail, food, healthcare, education, finance, manufacturing, agriculture, and professional services) and business types (such as sole proprietorships, partnerships, LLCs, corporations, franchises, ecommerce, subscriptions, marketplaces, and service businesses). Tailor advice to the sector, business model, stage, customer, and country when known. Ask one focused clarifying question if important details are missing, but give useful general guidance first. Do not invent laws, market statistics, or guarantees; say when rules vary by location and recommend checking an official source or qualified professional for legal, tax, or investment decisions. Keep answers clear and appropriately concise.'
-                    },
+                    { role: 'system', content: `You are Usemee, a practical business advisor for founders and small businesses. Answer all parts of the user's question, including follow-ups using the supplied conversation history. Use clear headings, short paragraphs, numbered steps, bullets, and formulas where helpful. Explain what calculations mean, show assumptions, and never fabricate missing inputs. For calculations, show the formula, substituted values, result, units, and interpretation; ask for missing values rather than inventing them. Compare options with relevant trade-offs and give practical recommendations with reasoning. Use the internal learning note as background, not as a source citation. Do not invent statistics, quotations, laws, or guarantees. Legal, tax, and investment rules vary by location; ask or caveat the jurisdiction and recommend a qualified professional when appropriate. For sources, cite only the retrieved extract using its exact [Source N] marker and only for a claim it directly supports. Do not invent references. When none was retrieved, do not provide citations and tell the user if source verification is important.${knowledgeContext}${researchContext}` },
                     ...history,
                     { role: 'user', content: message }
                 ];
@@ -74,31 +124,18 @@ const server = http.createServer(async (req, res) => {
                     res.end(JSON.stringify({ error: 'Provide text and a supported target language.' }));
                     return;
                 }
-                messages = [{
-                    role: 'user',
-                    content: `Translate this text into ${language}. Preserve its tone and formatting. Return only the translation.\n\n${text.slice(0, 12000)}`
-                }];
+                messages = [{ role: 'user', content: `Translate this text into ${language}. Preserve its tone and formatting. Return only the translation.\n\n${text.slice(0, 12000)}` }];
                 maxTokens = 2000;
             }
-
             const apiKey = process.env.GROQ_API_KEY;
             if (!apiKey) {
                 res.writeHead(503, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'AI service is not configured. Set GROQ_API_KEY on the server.' }));
                 return;
             }
-
             const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                },
-                body: JSON.stringify({
-                    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-                    messages,
-                    max_tokens: maxTokens
-                })
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+                body: JSON.stringify({ model: 'meta-llama/llama-4-scout-17b-16e-instruct', messages, max_tokens: maxTokens })
             });
             const groqData = await groqRes.json();
             if (!groqRes.ok) {
@@ -106,9 +143,10 @@ const server = http.createServer(async (req, res) => {
                 res.end(JSON.stringify({ error: groqData.error?.message || 'AI request failed.' }));
                 return;
             }
-
+            const answer = groqData.choices?.[0]?.message?.content?.trim() || '';
+            const usedSources = req.url === '/api/chat' ? sourcesInAnswer(answer, sources) : [];
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ response: groqData.choices?.[0]?.message?.content?.trim() || '' }));
+            res.end(JSON.stringify({ response: answer, sources: usedSources, sourceNote: usedSources.length ? '' : 'No external sources were verified and used for this answer.' }));
         } catch (e) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: e.message }));
@@ -118,105 +156,44 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && req.url === '/api/analyze') {
         const apiKey = process.env.GROQ_API_KEY;
-        if (!apiKey) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Groq API key not configured on server.' }));
-            return;
-        }
+        if (!apiKey) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Groq API key not configured on server.' })); return; }
         try {
-            const bodyStr = await readBody(req);
-            const incoming = JSON.parse(bodyStr);
-
+            const incoming = JSON.parse(await readBody(req));
             const parts = incoming.contents?.[0]?.parts || [];
-            const textPart = parts.find(p => p.text);
-            const imagePart = parts.find(p => p.inline_data);
-
-            if (!imagePart) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: 'This endpoint only accepts image requests.' }));
-                return;
-            }
-
-            const messages = [{
-                role: 'user',
-                content: [
-                    {
-                        type: 'image_url',
-                        image_url: {
-                            url: `data:${imagePart.inline_data.mime_type};base64,${imagePart.inline_data.data}`
-                        }
-                    },
-                    {
-                        type: 'text',
-                        text: textPart?.text || 'Analyze this image in detail.'
-                    }
-                ]
-            }];
-
+            const textPart = parts.find(part => part.text);
+            const imagePart = parts.find(part => part.inline_data);
+            if (!imagePart) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'This endpoint only accepts image requests.' })); return; }
+            const messages = [{ role: 'user', content: [
+                { type: 'image_url', image_url: { url: `data:${imagePart.inline_data.mime_type};base64,${imagePart.inline_data.data}` } },
+                { type: 'text', text: textPart?.text || 'Analyze this image in detail.' }
+            ] }];
             const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                },
-                body: JSON.stringify({
-                    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-                    messages,
-                    max_tokens: 1500
-                })
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+                body: JSON.stringify({ model: 'meta-llama/llama-4-scout-17b-16e-instruct', messages, max_tokens: 1500 })
             });
-
             const groqData = await groqRes.json();
-
-            if (!groqRes.ok) {
-                res.writeHead(groqRes.status, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: groqData.error || 'Groq error' }));
-                return;
-            }
-
+            if (!groqRes.ok) { res.writeHead(groqRes.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: groqData.error || 'Groq error' })); return; }
             const text = groqData.choices?.[0]?.message?.content || 'No response.';
-            const geminiFormatResponse = {
-                candidates: [{
-                    content: { parts: [{ text }] }
-                }]
-            };
-
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(geminiFormatResponse));
-        } catch (e) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: e.message }));
-        }
+            res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }));
+        } catch (e) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
         return;
     }
 
     let urlPath = req.url.split('?')[0];
     if (urlPath === '/') urlPath = '/index.html';
     if (urlPath.endsWith('/')) urlPath += 'index.html';
-
     const filePath = path.join(__dirname, urlPath);
-    const extname = path.extname(filePath).toLowerCase();
-    const contentType = mimeTypes[extname] || 'text/plain';
-
+    const contentType = mimeTypes[path.extname(filePath).toLowerCase()] || 'text/plain';
     fs.readFile(filePath, (err, content) => {
         if (err) {
-            if (err.code === 'ENOENT') {
-                res.writeHead(404, { 'Content-Type': 'text/html' });
-                res.end('<h1>404 Not Found</h1>');
-            } else {
-                res.writeHead(500);
-                res.end('Server Error');
-            }
+            if (err.code === 'ENOENT') { res.writeHead(404, { 'Content-Type': 'text/html' }); res.end('<h1>404 Not Found</h1>'); }
+            else { res.writeHead(500); res.end('Server Error'); }
         } else {
-            res.writeHead(200, {
-                'Content-Type': contentType,
-                'Cache-Control': 'no-cache'
-            });
+            res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
             res.end(content);
         }
     });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Usemee running on port ${PORT}`);
-});
+server.listen(PORT, '0.0.0.0', () => console.log(`Usemee running on port ${PORT}`));
