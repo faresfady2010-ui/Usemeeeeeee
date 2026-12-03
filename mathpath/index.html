@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fb">
+  <meta name="description" content="MathPath helps you learn mathematics through clear, verified, step-by-step explanations.">
+  <title>MathPath — Learn the steps</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="solver.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#home" aria-label="MathPath home"><span class="brand-mark">M</span><span>math<span class="brand-accent">path</span></span></a>
+    <nav class="top-links" aria-label="Main navigation"><a href="#topics">Topics</a><a href="#practice">Practice</a><a href="#about">About</a></nav>
+    <span class="free-pill"><span aria-hidden="true">✦</span> Free to learn</span>
+  </header>
+
+  <main id="home">
+    <section class="hero">
+      <div class="hero-copy"><span class="eyebrow"><span class="eyebrow-dot"></span> YOUR PERSONAL MATH TUTOR</span>
+        <h1>Understand the <span>why,</span><br>not just the answer.</h1>
+        <p>Every problem is a chance to learn. Explore the steps, see the rules in action, and build confidence one idea at a time.</p>
+        <a class="hero-link" href="#solver">Start with a problem <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="hero-art" aria-hidden="true"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-card"><span class="art-small">A LITTLE AT A TIME</span><span class="art-equation">x + 4 = 9</span><span class="art-answer">x = 5 <i>✓</i></span></div><span class="float-symbol symbol-plus">＋</span><span class="float-symbol symbol-sigma">∑</span><span class="float-symbol symbol-root">√</span><span class="float-star">✳</span></div>
+    </section>
+
+    <section class="workspace" id="solver">
+      <aside class="sidebar" id="topics">
+        <div class="side-heading"><span>LEARNING PATH</span><button class="collapse" aria-label="Learning path">⌄</button></div>
+        <div class="topic-group"><span class="group-label">FOUNDATIONS</span>
+          <button class="topic active" data-topic="algebra"><span class="topic-icon lavender">x</span><span>Algebra</span><span class="topic-status">●</span></button>
+          <button class="topic" data-topic="quadratics"><span class="topic-icon peach">▱</span><span>Quadratics</span><span class="topic-lock">↗</span></button>
+          <button class="topic" data-topic="functions"><span class="topic-icon mint">ƒ</span><span>Functions</span><span class="topic-lock">↗</span></button>
+        </div>
+        <div class="topic-group"><span class="group-label">EXPLORE MORE</span>
+          <button class="topic" data-topic="calculus"><span class="topic-icon blue">∫</span><span>Calculus</span></button>
+          <button class="topic" data-topic="trigonometry"><span class="topic-icon yellow">θ</span><span>Trigonometry</span></button>
+          <button class="topic" data-topic="sequences"><span class="topic-icon pink">↗</span><span>Sequences</span></button>
+          <button class="topic" data-topic="probability"><span class="topic-icon green">◷</span><span>Probability</span></button>
+          <button class="topic" data-topic="statistics"><span class="topic-icon orange">▥</span><span>Statistics</span></button>
+        </div>
+        <div class="sidebar-note"><span class="note-icon">✳</span><p><strong>Learning tip</strong><br>Try to predict the next step before revealing it. That's where the learning happens.</p></div>
+      </aside>
+
+      <div class="main-column">
+        <div class="section-title"><div><span class="breadcrumb">MATHPATH <span>/</span> <b id="currentTopic">ALGEBRA</b></span><h2>Let's solve it together.</h2><p>Enter a linear or quadratic equation and we'll walk through each step.</p></div><span class="level-badge">✦ &nbsp;Step by step</span></div>
+        <div class="solver-card">
+          <div class="card-top"><div><span class="card-label">YOUR PROBLEM</span><span class="supported-label"><span></span> Algebra solver</span></div><button class="example-button" id="exampleButton">Try an example <span>↗</span></button></div>
+          <form id="solveForm">
+            <label class="sr-only" for="equationInput">Enter an equation</label>
+            <div class="input-row"><span class="input-symbol">∑</span><input id="equationInput" autocomplete="off" spellcheck="false" placeholder="e.g. 2x + 5 = 13" value="2x + 5 = 13"><button class="solve-button" type="submit">Show me the steps <span aria-hidden="true">→</span></button></div>
+          </form>
+          <div class="input-help"><span>↳</span> Use <code>x</code> as your variable. Try <button type="button" class="inline-example" data-example="x^2 - 5x + 6 = 0">x² − 5x + 6 = 0</button></div>
+          <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+          <section id="solution" class="solution" aria-live="polite" hidden></section>
+        </div>
+
+        <section class="graph-card" id="graphSection">
+          <div class="graph-header"><div><span class="card-label">SEE IT VISUALLY</span><h3>Make the math visible.</h3><p>Plot a polynomial to explore how its shape changes.</p></div><span class="graph-chip">INTERACTIVE GRAPH</span></div>
+          <div class="graph-controls"><label for="functionInput">y =</label><input id="functionInput" value="x^2 - 4" aria-label="Polynomial function to graph"><button id="plotButton" type="button">Plot graph <span>↗</span></button><span class="range-hint">x from −10 to 10</span></div>
+          <div class="canvas-wrap"><canvas id="graphCanvas" aria-label="Graph of the entered polynomial"></canvas></div>
+          <div class="graph-footer"><span><i class="legend-dot"></i><span id="graphLabel">y = x² − 4</span></span><span class="graph-help">Drag to inspect values by moving your pointer over the graph</span></div>
+        </section>
+
+        <section class="practice-card" id="practice"><div class="practice-icon">✎</div><div class="practice-copy"><span class="card-label">MAKE IT STICK</span><h3>Ready for another one?</h3><p>Practice a similar problem and check your answer when you're ready.</p></div><button id="practiceButton" class="practice-button">Generate practice <span>↗</span></button></section>
+      </div>
+    </section>
+    <section id="about" class="about-strip"><span class="about-mark">M</span><p><strong>MathPath is built for understanding.</strong> Free, private, and powered by transparent rules—not a black-box answer machine.</p><span class="about-detail">No account. No API key. Just math.</span></section>
+  </main>
+  <footer><span>© MathPath · Learn at your own pace.</span><span>Made for curious minds <b>✳</b></span></footer>
+</body>
+</html>
